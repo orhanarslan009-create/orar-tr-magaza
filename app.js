@@ -32,15 +32,48 @@
     t.textContent = msg; t.classList.add('show');
     setTimeout(function () { t.classList.remove('show'); }, 2700);
   }
-  function encodePayload(obj) {
-    var json = JSON.stringify(obj);
-    var bytes = new TextEncoder().encode(json);
-    var bin = '';
-    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  function hasCloudConfig() {
+    return Boolean(STORE.firebaseProjectId && STORE.firestoreDatabaseId && STORE.storeOwnerUid);
   }
-  function makeDeepLink(type, obj) {
-    return 'orartr://import?type=' + encodeURIComponent(type) + '&data=' + encodePayload(obj);
+  function genDocId(prefix) {
+    var rnd = Math.random().toString(36).slice(2, 10);
+    return prefix + '_' + Date.now() + '_' + rnd;
+  }
+  function saveToCloud(collection, docId, fields) {
+    if (!hasCloudConfig()) {
+      return Promise.reject(new Error('Bulut kaydı yapılandırılmamış. Lütfen uygulamadan Yayınla tuşuna basarak siteyi güncelleyin.'));
+    }
+    var pid = String(STORE.firebaseProjectId).trim();
+    var dbId = String(STORE.firestoreDatabaseId).trim();
+    var uid = String(STORE.storeOwnerUid).trim();
+    var endpoint = 'https://firestore.googleapis.com/v1/projects/' + encodeURIComponent(pid) +
+      '/databases/' + encodeURIComponent(dbId) + '/documents:commit';
+    var docName = 'projects/' + pid + '/databases/' + dbId + '/documents/users/' + uid + '/' + collection + '/' + docId;
+    var body = {
+      writes: [{
+        update: { name: docName, fields: fields },
+        updateTransforms: [
+          { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }
+        ],
+        currentDocument: { exists: false }
+      }]
+    };
+    return fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }).then(function (resp) {
+      if (!resp.ok) {
+        return resp.text().then(function (t) {
+          throw new Error('Kayıt sunucusu yanıt vermedi (HTTP ' + resp.status + ').');
+        });
+      }
+      return resp.json();
+    });
+  }
+  function strField(v, maxLen) {
+    return { stringValue: String(v || '').trim().slice(0, maxLen) };
   }
   function copyText(txt, msg) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -166,9 +199,15 @@
     var card = el('div', 'card');
     var form = el('form');
     form.appendChild(el('h3', '', 'İletişim Formu'));
-    var sub = el('p', '', 'Mesajınızı gönderin; tek tıkla WhatsApp üzerinden veya uygulama bağlantısıyla bize ulaşsın.');
+    var sub = el('p', '', 'Mesajınız doğrudan mağaza yönetim uygulamasına kaydedilir.');
     sub.style.color = 'var(--muted)'; sub.style.fontSize = '0.9rem'; sub.style.margin = '4px 0 16px';
     form.appendChild(sub);
+
+    var errBox = el('div', 'info-note');
+    errBox.style.display = 'none';
+    errBox.style.background = 'var(--crimson-soft)';
+    errBox.style.color = 'var(--crimson-dark)';
+    form.appendChild(errBox);
 
     var g1 = el('div', 'field-grid two');
     var fName = makeField('Ad Soyad', 'text', 'name', 'Adınız soyadınız', true);
@@ -190,41 +229,68 @@
 
     form.onsubmit = function (ev) {
       ev.preventDefault();
-      var payload = {
-        type: 'message',
-        name: fName.input.value.trim(),
-        email: fEmail.input.value.trim(),
-        phone: fPhone.input.value.trim(),
-        subject: fSubj.input.value.trim() || 'Web İletişim Formu',
-        message: fMsg.input.value.trim(),
-        createdAt: new Date().toLocaleString('tr-TR')
-      };
-      var deepLink = makeDeepLink('message', payload);
-      var msgText = 'Yeni İletişim Mesajı\nAd Soyad: ' + payload.name + '\nE-posta: ' + payload.email +
-        (payload.phone ? '\nTelefon: ' + payload.phone : '') +
-        '\nKonu: ' + payload.subject + '\nMesaj: ' + payload.message + '\n\n' + deepLink;
+      errBox.style.display = 'none';
+      var name = fName.input.value.trim();
+      var email = fEmail.input.value.trim();
+      var phone = fPhone.input.value.trim();
+      var subject = fSubj.input.value.trim() || 'Web İletişim Formu';
+      var message = fMsg.input.value.trim();
 
-      clear(card);
-      card.appendChild(el('span', 'status-ok', 'Mesaj Hazırlandı'));
-      var h = el('h3', '', 'Teşekkürler, ' + payload.name + '!');
-      h.style.margin = '12px 0 6px';
-      card.appendChild(h);
-      card.appendChild(el('p', '', 'Mesajınız doğrudan mağaza uygulamasına aktarılacak şekilde hazırlandı.'));
-      var btns = el('div', 'btn-stack');
-      if (STORE.whatsappNumber) {
-        var wa = link('https://wa.me/' + STORE.whatsappNumber + '?text=' + encodeURIComponent(msgText), 'btn-wa', '💬 WhatsApp ile Gönder');
-        wa.target = '_blank'; wa.rel = 'noopener noreferrer';
-        btns.appendChild(wa);
+      if (name.length < 1 || email.length < 3 || message.length < 1) {
+        errBox.textContent = 'Lütfen ad soyad, geçerli bir e-posta ve mesajınızı girin.';
+        errBox.style.display = 'block';
+        return;
       }
-      btns.appendChild(link(deepLink, 'btn-primary', '📲 Tek Tıkla Uygulamaya Kaydet'));
-      var cp = el('button', 'btn-outline', '📋 Mesaj Kodunu Kopyala');
-      cp.type = 'button'; cp.onclick = function () { copyText(msgText, 'Mesaj kodu kopyalandı'); };
-      btns.appendChild(cp);
-      if (STORE.email) {
-        btns.appendChild(link('mailto:' + STORE.email + '?subject=' + encodeURIComponent(payload.subject) + '&body=' + encodeURIComponent(msgText), 'btn-outline', '✉️ E-posta ile Gönder'));
-      }
-      card.appendChild(btns);
-      toast('Mesajınız hazırlandı!');
+
+      submit.disabled = true;
+      submit.textContent = 'Gönderiliyor…';
+
+      var msgText = 'Yeni İletişim Mesajı\nAd Soyad: ' + name + '\nE-posta: ' + email +
+        (phone ? '\nTelefon: ' + phone : '') +
+        '\nKonu: ' + subject + '\nMesaj: ' + message;
+
+      var fields = {
+        senderName: strField(name, 120),
+        email: strField(email, 160),
+        phone: strField(phone, 40),
+        subject: strField(subject, 160),
+        message: strField(message, 3000),
+        read: { booleanValue: false },
+        source: { stringValue: 'web' }
+      };
+
+      saveToCloud('messages', genDocId('msg'), fields).then(function () {
+        clear(card);
+        card.appendChild(el('span', 'status-ok', 'Mesajınız Kaydedildi'));
+        var h = el('h3', '', 'Teşekkürler, ' + name + '!');
+        h.style.margin = '12px 0 6px';
+        card.appendChild(h);
+        card.appendChild(el('p', '', 'Mesajınız doğrudan mağaza uygulamasına iletildi ve kaydedildi. En kısa sürede dönüş yapılacaktır.'));
+        var btns = el('div', 'btn-stack');
+        if (STORE.whatsappNumber) {
+          var wa = link('https://wa.me/' + STORE.whatsappNumber + '?text=' + encodeURIComponent(msgText), 'btn-wa', '💬 WhatsApp ile de Bildir');
+          wa.target = '_blank'; wa.rel = 'noopener noreferrer';
+          btns.appendChild(wa);
+        }
+        var resetBtn = el('button', 'btn-outline', 'Yeni Mesaj Gönder');
+        resetBtn.type = 'button';
+        resetBtn.onclick = function () { renderMain(); };
+        btns.appendChild(resetBtn);
+        card.appendChild(btns);
+        toast('Mesajınız doğrudan mağazaya kaydedildi!');
+      }).catch(function (err) {
+        submit.disabled = false;
+        submit.textContent = '📨 Mesajı Gönder';
+        errBox.textContent = (err && err.message ? err.message : 'Mesaj gönderilemedi.') + ' Lütfen tekrar deneyin veya WhatsApp üzerinden ulaşın.';
+        errBox.style.display = 'block';
+        if (STORE.whatsappNumber && !form.querySelector('.wa-fallback-btn')) {
+          var wa = link('https://wa.me/' + STORE.whatsappNumber + '?text=' + encodeURIComponent(msgText), 'btn-wa wa-fallback-btn', '💬 WhatsApp ile Gönder');
+          wa.style.marginTop = '10px';
+          wa.target = '_blank'; wa.rel = 'noopener noreferrer';
+          form.appendChild(wa);
+        }
+        toast('Mesaj kaydedilemedi, lütfen tekrar deneyin.');
+      });
     };
     return card;
   }
@@ -395,7 +461,7 @@
   }
 
   function renderCheckout(root) {
-    root.appendChild(makeBanner('Sipariş Formu', 'Online ödeme alınmaz; siparişiniz form üzerinden oluşturulur ve tek tıkla uygulamaya aktarılır.'));
+    root.appendChild(makeBanner('Sipariş Formu', 'Online ödeme alınmaz; siparişiniz doğrudan mağaza uygulamasına kaydedilir.'));
     var cont = el('div', 'container stack');
     var lines = cartLines();
     if (lines.length === 0) {
@@ -419,7 +485,14 @@
     cont.appendChild(sum);
 
     var formCard = el('form', 'card');
-    formCard.appendChild(el('div', 'info-note', 'Online kart ödemesi alınmaz. Formu gönderdiğinizde siparişiniz WhatsApp ve tek tıkla uygulama aktarım bağlantısıyla hazırlanır.'));
+    formCard.appendChild(el('div', 'info-note', 'Online kart ödemesi alınmaz. Formu gönderdiğinizde siparişiniz anında ve güvenli olarak mağaza yönetim uygulamasına kaydedilir.'));
+
+    var errBox = el('div', 'info-note');
+    errBox.style.display = 'none';
+    errBox.style.background = 'var(--crimson-soft)';
+    errBox.style.color = 'var(--crimson-dark)';
+    formCard.appendChild(errBox);
+
     var g1 = el('div', 'field-grid two');
     var fName = makeField('Ad Soyad', 'text', 'customerName', 'Adınız ve soyadınız', true);
     var fEmail = makeField('E-posta', 'email', 'email', 'ornek@eposta.com', true);
@@ -456,49 +529,87 @@
 
     formCard.onsubmit = function (ev) {
       ev.preventDefault();
-      submitBtn.disabled = true; submitBtn.textContent = 'Sipariş oluşturuluyor...';
+      errBox.style.display = 'none';
+      var customerName = fName.input.value.trim();
+      var email = fEmail.input.value.trim();
+      var phone = fPhone.input.value.trim();
+      var city = fCity.input.value.trim();
+      var address = fAddr.input.value.trim();
+      var invoiceType = fInv.value === 'Kurumsal' ? 'Kurumsal' : 'Bireysel';
+      var taxOrTc = fTax.input.value.trim();
+      var paymentMethod = fPay.value;
+      var note = fNote.input.value.trim();
+
+      if (customerName.length < 1 || email.length < 3 || phone.length < 1) {
+        errBox.textContent = 'Lütfen ad soyad, geçerli bir e-posta ve telefon bilgilerinizi girin.';
+        errBox.style.display = 'block';
+        return;
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Sipariş kaydediliyor…';
+
+      var safeTotal = Math.max(0, Math.min(100000000, Number(total) || 0));
       var order = {
         orderNumber: genOrderNo(),
-        customerName: fName.input.value.trim(),
-        email: fEmail.input.value.trim(),
-        phone: fPhone.input.value.trim(),
-        city: fCity.input.value.trim(),
-        address: fAddr.input.value.trim(),
-        invoiceType: fInv.value,
-        taxOrTc: fTax.input.value.trim(),
-        paymentMethod: fPay.value,
-        note: fNote.input.value.trim(),
+        customerName: customerName,
+        email: email,
+        phone: phone,
+        city: city,
+        address: address,
+        invoiceType: invoiceType,
+        taxOrTc: taxOrTc,
+        paymentMethod: paymentMethod,
+        note: note,
         itemsSummary: summaryLines.join('\n'),
-        totalAmount: total,
+        totalAmount: safeTotal,
         status: 'Beklemede',
         createdAt: new Date().toLocaleString('tr-TR')
       };
-      var orders = getOrders(); orders.unshift(order); saveOrders(orders); saveCart([]);
-      var deepLink = makeDeepLink('order', order);
+
       var waText = 'Yeni Sipariş: ' + order.orderNumber + '\nAd Soyad: ' + order.customerName +
         '\nTelefon: ' + order.phone + '\nE-posta: ' + order.email + '\nŞehir: ' + order.city +
-        '\nAdres: ' + order.address + '\nÖdeme: ' + order.paymentMethod +
-        '\nToplam: ' + formatTL(order.totalAmount) + '\n' + order.itemsSummary + '\n\n' + deepLink;
+        '\nAdres: ' + order.address + '\nFatura: ' + order.invoiceType +
+        (order.taxOrTc ? ' (' + order.taxOrTc + ')' : '') +
+        '\nÖdeme: ' + order.paymentMethod +
+        (order.note ? '\nNot: ' + order.note : '') +
+        '\nToplam: ' + formatTL(order.totalAmount) + '\n' + order.itemsSummary;
 
-      function showDone(apiNote) {
+      var fields = {
+        orderNumber: strField(order.orderNumber, 48),
+        customerName: strField(order.customerName, 120),
+        email: strField(order.email, 160),
+        phone: strField(order.phone, 40),
+        city: strField(order.city, 80),
+        address: strField(order.address, 500),
+        invoiceType: { stringValue: invoiceType },
+        taxOrTc: strField(order.taxOrTc, 40),
+        paymentMethod: strField(order.paymentMethod, 60),
+        note: strField(order.note, 1000),
+        itemsSummary: strField(order.itemsSummary, 2000),
+        totalAmount: { doubleValue: safeTotal },
+        status: { stringValue: 'Beklemede' },
+        source: { stringValue: 'web' }
+      };
+
+      function showDone(extraNote) {
         clear(cont);
         var done = el('div', 'card');
-        done.appendChild(el('span', 'status-ok', 'Sipariş Oluşturuldu'));
+        done.appendChild(el('span', 'status-ok', 'Siparişiniz Uygulamaya Kaydedildi'));
         var h = el('h2', '', order.orderNumber); h.style.margin = '12px 0 6px';
         done.appendChild(h);
-        done.appendChild(el('p', '', 'Siparişiniz başarıyla kaydedildi. Online ödeme alınmadı.'));
-        if (apiNote) done.appendChild(el('div', 'info-note', apiNote));
+        done.appendChild(el('p', '', 'Siparişiniz doğrudan mağaza yönetim uygulamasına kaydedildi. Online ödeme alınmadı.'));
+        if (extraNote) done.appendChild(el('div', 'info-note', extraNote));
         done.appendChild(el('div', 'pre-text', 'Müşteri: ' + order.customerName + '\nE-posta: ' + order.email + '\nTelefon: ' + order.phone + '\nToplam: ' + formatTL(order.totalAmount) + '\n\n' + order.itemsSummary));
 
         var btns = el('div', 'btn-stack');
         if (STORE.whatsappNumber) {
-          var wa = link('https://wa.me/' + STORE.whatsappNumber + '?text=' + encodeURIComponent(waText), 'btn-wa', '💬 WhatsApp ile Siparişi Gönder');
+          var wa = link('https://wa.me/' + STORE.whatsappNumber + '?text=' + encodeURIComponent(waText), 'btn-wa', '💬 WhatsApp ile de Bildir');
           wa.target = '_blank'; wa.rel = 'noopener noreferrer';
           btns.appendChild(wa);
         }
-        btns.appendChild(link(deepLink, 'btn-primary', '📲 Tek Tıkla Uygulamaya Kaydet'));
-        var cp = el('button', 'btn-outline', '📋 Sipariş Kodunu Kopyala');
-        cp.type = 'button'; cp.onclick = function () { copyText(waText, 'Sipariş kodu kopyalandı'); };
+        var cp = el('button', 'btn-outline', '📋 Sipariş Özetini Kopyala');
+        cp.type = 'button'; cp.onclick = function () { copyText(waText, 'Sipariş özeti kopyalandı'); };
         btns.appendChild(cp);
         if (STORE.email) {
           btns.appendChild(link('mailto:' + STORE.email + '?subject=' + encodeURIComponent('Yeni Sipariş ' + order.orderNumber) + '&body=' + encodeURIComponent(waText), 'btn-outline', '✉️ E-posta ile Gönder'));
@@ -506,17 +617,34 @@
         btns.appendChild(link(url('siparis-sorgula/'), 'btn-outline', '🔍 Siparişimi Sorgula'));
         done.appendChild(btns);
         cont.appendChild(done);
-        toast('Siparişiniz alındı: ' + order.orderNumber);
+        toast('Siparişiniz kaydedildi: ' + order.orderNumber);
       }
 
-      if (STORE.orderApiUrl && STORE.orderApiUrl.indexOf('https://') === 0) {
-        fetch(STORE.orderApiUrl, {
-          method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-          body: JSON.stringify(order)
-        }).then(function (r) {
-          showDone(r.ok ? 'Sipariş bilgileriniz bağlı API adresine de iletildi.' : 'Siparişiniz kaydedildi.');
-        }).catch(function () { showDone(''); });
-      } else showDone('');
+      saveToCloud('orders', genDocId('ord'), fields).then(function () {
+        var orders = getOrders(); orders.unshift(order); saveOrders(orders); saveCart([]);
+        if (STORE.orderApiUrl && STORE.orderApiUrl.indexOf('https://') === 0) {
+          fetch(STORE.orderApiUrl, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify(order)
+          }).then(function (r) {
+            showDone(r.ok ? 'Sipariş bilgileriniz ek API adresine de iletildi.' : '');
+          }).catch(function () { showDone(''); });
+        } else {
+          showDone('');
+        }
+      }).catch(function (err) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Siparişi Oluştur';
+        errBox.textContent = (err && err.message ? err.message : 'Sipariş kaydedilemedi.') + ' Sepetiniz korundu; lütfen tekrar deneyin veya WhatsApp üzerinden sipariş verin.';
+        errBox.style.display = 'block';
+        if (STORE.whatsappNumber && !formCard.querySelector('.wa-fallback-btn')) {
+          var wa = link('https://wa.me/' + STORE.whatsappNumber + '?text=' + encodeURIComponent(waText), 'btn-wa wa-fallback-btn', '💬 WhatsApp ile Sipariş Ver');
+          wa.style.marginTop = '10px';
+          wa.target = '_blank'; wa.rel = 'noopener noreferrer';
+          formCard.appendChild(wa);
+        }
+        toast('Sipariş kaydedilemedi, lütfen tekrar deneyin.');
+      });
     };
     cont.appendChild(formCard);
     root.appendChild(cont);
