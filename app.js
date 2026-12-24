@@ -8,10 +8,7 @@
   var activeCategory = 'Tümü';
   var searchQuery = '';
 
-  function url(path) {
-    if (!path) return BASE || './';
-    return BASE + path;
-  }
+  function url(path) { return !path ? (BASE || './') : (BASE + path); }
   function formatTL(val) {
     var num = Number(val) || 0;
     return num.toLocaleString('tr-TR', { maximumFractionDigits: num % 1 === 0 ? 0 : 2 }) + ' TL';
@@ -32,17 +29,32 @@
   function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
   function toast(msg) {
     var t = document.getElementById('toast');
-    t.textContent = msg;
-    t.classList.add('show');
-    setTimeout(function () { t.classList.remove('show'); }, 2600);
+    t.textContent = msg; t.classList.add('show');
+    setTimeout(function () { t.classList.remove('show'); }, 2700);
+  }
+  function encodePayload(obj) {
+    var json = JSON.stringify(obj);
+    var bytes = new TextEncoder().encode(json);
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function makeDeepLink(type, obj) {
+    return 'orartr://import?type=' + encodeURIComponent(type) + '&data=' + encodePayload(obj);
+  }
+  function copyText(txt, msg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(function () { toast(msg); }).catch(function () { toast('Kopyalanamadı'); });
+    } else {
+      var ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta);
+      ta.select(); try { document.execCommand('copy'); toast(msg); } catch (e) {}
+      document.body.removeChild(ta);
+    }
   }
   function getCart() {
     try { return JSON.parse(localStorage.getItem(CART_KEY) || '[]'); } catch (e) { return []; }
   }
-  function saveCart(cart) {
-    localStorage.setItem(CART_KEY, JSON.stringify(cart));
-    updateCartBadge();
-  }
+  function saveCart(cart) { localStorage.setItem(CART_KEY, JSON.stringify(cart)); updateCartBadge(); }
   function getOrders() {
     try { return JSON.parse(localStorage.getItem(ORDERS_KEY) || '[]'); } catch (e) { return []; }
   }
@@ -51,8 +63,11 @@
     return getCart().reduce(function (s, i) { return s + (Number(i.qty) || 0); }, 0);
   }
   function updateCartBadge() {
-    var badge = document.getElementById('cartBadge');
-    if (badge) badge.textContent = String(cartCount());
+    var c = String(cartCount());
+    var b1 = document.getElementById('cartBadge');
+    var b2 = document.getElementById('deskCartBadge');
+    if (b1) b1.textContent = c;
+    if (b2) b2.textContent = c;
   }
   function addToCart(productId) {
     var cart = getCart();
@@ -66,8 +81,7 @@
     var cart = getCart();
     if (qty <= 0) cart = cart.filter(function (i) { return String(i.id) !== String(productId); });
     else cart.forEach(function (i) { if (String(i.id) === String(productId)) i.qty = qty; });
-    saveCart(cart);
-    renderMain();
+    saveCart(cart); renderMain();
   }
   function cartLines() {
     return getCart().map(function (item) {
@@ -86,59 +100,179 @@
     b.appendChild(inner);
     return b;
   }
+  function makeField(labelText, type, name, placeholder, required) {
+    var f = el('div', 'field');
+    f.appendChild(el('label', '', labelText + (required ? ' *' : '')));
+    var inp = type === 'textarea' ? el('textarea') : el('input');
+    if (type !== 'textarea') inp.type = type; else inp.rows = 3;
+    inp.name = name; inp.placeholder = placeholder || '';
+    if (required) inp.required = true;
+    f.appendChild(inp);
+    return { wrap: f, input: inp };
+  }
   function makeProductCard(p) {
     var card = el('div', 'card product-card');
+    var imgWrap = el('div', 'product-img-wrap');
     var img = el('img', 'product-img');
-    img.src = url(p.image || STORE.banner);
-    img.alt = p.name;
-    card.appendChild(img);
+    img.src = url(p.image || STORE.banner); img.alt = p.name; img.loading = 'lazy';
+    imgWrap.appendChild(img); card.appendChild(imgWrap);
 
     var top = el('div', 'product-top');
     top.appendChild(el('h3', '', p.name));
     if (p.category) top.appendChild(el('span', 'pill-badge', p.category));
     card.appendChild(top);
-
     card.appendChild(el('p', 'product-desc', p.description));
-    if (p.paymentNote) card.appendChild(el('div', 'payment-note', p.paymentNote));
-    card.appendChild(el('div', 'price', formatTL(p.price)));
 
-    var btn = el('button', 'btn-primary', 'Sepete Ekle');
+    var foot = el('div', 'product-foot');
+    if (p.paymentNote) foot.appendChild(el('div', 'payment-note', p.paymentNote));
+    foot.appendChild(el('div', 'price', formatTL(p.price)));
+    var btn = el('button', 'btn-primary', '🛒 Sepete Ekle');
     btn.type = 'button';
     btn.onclick = function () { addToCart(p.id); };
-    card.appendChild(btn);
+    foot.appendChild(btn);
+    card.appendChild(foot);
+    return card;
+  }
+
+  function makeContactInfoCard() {
+    var card = el('div', 'card');
+    card.appendChild(el('span', 'pill-badge', '📍 İletişim Bilgileri'));
+    var t = el('h3', '', 'Bize Doğrudan Ulaşın');
+    t.style.margin = '12px 0 8px';
+    card.appendChild(t);
+    [
+      ['📍', 'Adres', STORE.address],
+      ['📞', 'Telefon', STORE.phone],
+      ['✉️', 'E-posta', STORE.email],
+    ].forEach(function (row) {
+      if (!row[2]) return;
+      var item = el('div', 'info-item');
+      item.appendChild(el('div', 'info-item-ico', row[0]));
+      var tx = el('div');
+      tx.appendChild(el('small', '', row[1]));
+      tx.appendChild(el('strong', '', row[2]));
+      item.appendChild(tx);
+      card.appendChild(item);
+    });
+    if (STORE.whatsappNumber) {
+      var wa = link('https://wa.me/' + STORE.whatsappNumber + '?text=' + encodeURIComponent('Merhaba, ' + STORE.brandName + ' hakkında bilgi almak istiyorum.'), 'btn-wa', '💬 WhatsApp ile Hemen Yaz');
+      wa.style.marginTop = '16px'; wa.target = '_blank'; wa.rel = 'noopener noreferrer';
+      card.appendChild(wa);
+    }
+    return card;
+  }
+
+  function makeContactFormCard() {
+    var card = el('div', 'card');
+    var form = el('form');
+    form.appendChild(el('h3', '', 'İletişim Formu'));
+    var sub = el('p', '', 'Mesajınızı gönderin; tek tıkla WhatsApp üzerinden veya uygulama bağlantısıyla bize ulaşsın.');
+    sub.style.color = 'var(--muted)'; sub.style.fontSize = '0.9rem'; sub.style.margin = '4px 0 16px';
+    form.appendChild(sub);
+
+    var g1 = el('div', 'field-grid two');
+    var fName = makeField('Ad Soyad', 'text', 'name', 'Adınız soyadınız', true);
+    var fEmail = makeField('E-posta', 'email', 'email', 'ornek@eposta.com', true);
+    g1.appendChild(fName.wrap); g1.appendChild(fEmail.wrap);
+    g1.style.marginBottom = '14px';
+
+    var g2 = el('div', 'field-grid two');
+    var fPhone = makeField('Telefon', 'tel', 'phone', '05XX XXX XX XX', false);
+    var fSubj = makeField('Konu', 'text', 'subject', 'Bilgi / Teklif / Destek', false);
+    g2.appendChild(fPhone.wrap); g2.appendChild(fSubj.wrap);
+    g2.style.marginBottom = '14px';
+
+    var fMsg = makeField('Mesajınız', 'textarea', 'message', 'Size nasıl yardımcı olabiliriz?', true);
+    var submit = el('button', 'btn-primary', '📨 Mesajı Gönder');
+    submit.type = 'submit';
+    form.appendChild(g1); form.appendChild(g2); form.appendChild(fMsg.wrap); form.appendChild(submit);
+    card.appendChild(form);
+
+    form.onsubmit = function (ev) {
+      ev.preventDefault();
+      var payload = {
+        type: 'message',
+        name: fName.input.value.trim(),
+        email: fEmail.input.value.trim(),
+        phone: fPhone.input.value.trim(),
+        subject: fSubj.input.value.trim() || 'Web İletişim Formu',
+        message: fMsg.input.value.trim(),
+        createdAt: new Date().toLocaleString('tr-TR')
+      };
+      var deepLink = makeDeepLink('message', payload);
+      var msgText = 'Yeni İletişim Mesajı\nAd Soyad: ' + payload.name + '\nE-posta: ' + payload.email +
+        (payload.phone ? '\nTelefon: ' + payload.phone : '') +
+        '\nKonu: ' + payload.subject + '\nMesaj: ' + payload.message + '\n\n' + deepLink;
+
+      clear(card);
+      card.appendChild(el('span', 'status-ok', 'Mesaj Hazırlandı'));
+      var h = el('h3', '', 'Teşekkürler, ' + payload.name + '!');
+      h.style.margin = '12px 0 6px';
+      card.appendChild(h);
+      card.appendChild(el('p', '', 'Mesajınız doğrudan mağaza uygulamasına aktarılacak şekilde hazırlandı.'));
+      var btns = el('div', 'btn-stack');
+      if (STORE.whatsappNumber) {
+        var wa = link('https://wa.me/' + STORE.whatsappNumber + '?text=' + encodeURIComponent(msgText), 'btn-wa', '💬 WhatsApp ile Gönder');
+        wa.target = '_blank'; wa.rel = 'noopener noreferrer';
+        btns.appendChild(wa);
+      }
+      btns.appendChild(link(deepLink, 'btn-primary', '📲 Tek Tıkla Uygulamaya Kaydet'));
+      var cp = el('button', 'btn-outline', '📋 Mesaj Kodunu Kopyala');
+      cp.type = 'button'; cp.onclick = function () { copyText(msgText, 'Mesaj kodu kopyalandı'); };
+      btns.appendChild(cp);
+      if (STORE.email) {
+        btns.appendChild(link('mailto:' + STORE.email + '?subject=' + encodeURIComponent(payload.subject) + '&body=' + encodeURIComponent(msgText), 'btn-outline', '✉️ E-posta ile Gönder'));
+      }
+      card.appendChild(btns);
+      toast('Mesajınız hazırlandı!');
+    };
     return card;
   }
 
   function renderHome(root) {
     var hero = el('section', 'hero');
     var hi = el('div', 'hero-inner');
+    hi.appendChild(el('div', 'hero-pill', '✨ ' + STORE.brandName + ' • Resmi Online Mağaza'));
     hi.appendChild(el('h1', '', STORE.heroTitle));
     hi.appendChild(el('p', '', STORE.heroSubtitle));
-    var cta = link(url('urunler/'), 'btn-primary', '🛒 ' + (STORE.heroButtonText || 'Ürünleri İncele'));
-    cta.style.maxWidth = '340px';
-    hi.appendChild(cta);
+    var actions = el('div', 'hero-actions');
+    actions.appendChild(link(url('urunler/'), 'btn-primary', '🛒 ' + (STORE.heroButtonText || 'Ürünleri İncele')));
+    actions.appendChild(link(url('iletisim/'), 'btn-ghost', '💬 İletişime Geç'));
+    hi.appendChild(actions);
+    var trust = el('div', 'trust-row');
+    ['✓ Online Ödeme Yok • Form Siparişi', '✓ Hızlı WhatsApp Destek', '✓ %100 Mobil Uyumlu'].forEach(function (t) {
+      trust.appendChild(el('span', '', t));
+    });
+    hi.appendChild(trust);
     hero.appendChild(hi);
     root.appendChild(hero);
 
-    var cont = el('div', 'container');
     if (STORE.banner) {
-      var imgWrap = el('div');
-      imgWrap.style.marginBottom = '18px';
+      var sw = el('div', 'showcase-wrap');
       var bImg = el('img', 'showcase-img');
-      bImg.src = url(STORE.banner);
-      bImg.alt = STORE.brandName;
-      imgWrap.appendChild(bImg);
-      cont.appendChild(imgWrap);
+      bImg.src = url(STORE.banner); bImg.alt = STORE.brandName;
+      sw.appendChild(bImg);
+      root.appendChild(sw);
     }
 
-    var about = el('div', 'card');
-    about.appendChild(el('span', 'pill-badge', 'ℹ️ ' + (STORE.aboutBadge || 'Hakkımızda')));
-    var at = el('h2', '', STORE.aboutTitle || 'Çözüm Üretiyoruz');
-    at.style.margin = '12px 0 8px';
-    about.appendChild(at);
-    about.appendChild(el('p', 'pre-text', STORE.aboutContent));
-    cont.appendChild(about);
+    var cont = el('div', 'container stack');
 
+    // Symmetrical 3-column Features
+    var fg = el('div', 'features-grid');
+    [
+      ['⚡', 'Hızlı & Kolay Sipariş', 'Ürünleri sepete ekleyin, formu doldurun ve tek tıkla siparişinizi iletin.'],
+      ['🛡️', 'Güvenli Şeffaf Süreç', 'Sitede kart bilgisi istenmez; ödeme ve onay süreci güvenle tamamlanır.'],
+      ['💬', '7/24 WhatsApp Destek', 'Sağ alttaki sabit WhatsApp butonundan bize anında ulaşabilirsiniz.'],
+    ].forEach(function (f) {
+      var fc = el('div', 'card feature-card');
+      fc.appendChild(el('div', 'feature-ico', f[0]));
+      fc.appendChild(el('h3', '', f[1]));
+      fc.appendChild(el('p', '', f[2]));
+      fg.appendChild(fc);
+    });
+    cont.appendChild(fg);
+
+    // Symmetrical Products Section
     var sh = el('div', 'section-head');
     sh.appendChild(el('h2', '', STORE.productsSectionTitle || 'Tüm Ürünler'));
     sh.appendChild(el('p', '', STORE.productsSectionSubtitle || ''));
@@ -147,20 +281,37 @@
     var grid = el('div', 'products-grid');
     (STORE.products || []).forEach(function (p) { grid.appendChild(makeProductCard(p)); });
     cont.appendChild(grid);
+
+    // About Card
+    var about = el('div', 'card page-card-accent');
+    about.style.marginTop = '32px';
+    about.appendChild(el('span', 'pill-badge', 'ℹ️ ' + (STORE.aboutBadge || 'Hakkımızda')));
+    var at = el('h2', '', STORE.aboutTitle || 'Çözüm Üretiyoruz');
+    at.style.margin = '12px 0 8px';
+    about.appendChild(at);
+    about.appendChild(el('p', 'pre-text', STORE.aboutContent));
+    cont.appendChild(about);
+
+    // Contact Form Section on Home Page
+    var cHead = el('div', 'section-head');
+    cHead.appendChild(el('h2', '', 'Bize Ulaşın'));
+    cHead.appendChild(el('p', '', 'Sorularınız veya özel talepleriniz için iletişim formunu doldurun.'));
+    cont.appendChild(cHead);
+    var cGrid = el('div', 'two-col');
+    cGrid.appendChild(makeContactInfoCard());
+    cGrid.appendChild(makeContactFormCard());
+    cont.appendChild(cGrid);
+
     root.appendChild(cont);
   }
 
   function renderProducts(root) {
     root.appendChild(makeBanner(STORE.productsSectionTitle || 'Tüm Ürünler', STORE.productsSectionSubtitle || ''));
     var cont = el('div', 'container');
-    var searchWrap = el('div', 'field');
-    var input = el('input');
-    input.type = 'search';
-    input.placeholder = 'Ürün veya hizmet ara...';
-    input.value = searchQuery;
-    input.oninput = function (e) { searchQuery = e.target.value; renderProductsGrid(grid); };
-    searchWrap.appendChild(input);
-    cont.appendChild(searchWrap);
+    var sw = el('div', 'field');
+    var inp = el('input'); inp.type = 'search'; inp.placeholder = 'Ürün veya hizmet ara...'; inp.value = searchQuery;
+    inp.oninput = function (e) { searchQuery = e.target.value; renderProductsGrid(grid); };
+    sw.appendChild(inp); cont.appendChild(sw);
 
     var cats = ['Tümü'];
     (STORE.products || []).forEach(function (p) {
@@ -176,7 +327,6 @@
       });
       cont.appendChild(chipRow);
     }
-
     var grid = el('div', 'products-grid');
     renderProductsGrid(grid);
     cont.appendChild(grid);
@@ -199,18 +349,18 @@
   }
 
   function renderCart(root) {
-    root.appendChild(makeBanner('Sepet', ''));
-    var cont = el('div', 'container');
+    root.appendChild(makeBanner('Sepet', 'Siparişinizi tamamlamadan önce seçtiğiniz ürünleri kontrol edin.'));
+    var cont = el('div', 'container stack');
     var lines = cartLines();
     if (lines.length === 0) {
       var empty = el('div', 'card');
       empty.style.textAlign = 'center';
       empty.appendChild(el('h3', '', 'Sepetiniz şu an boş'));
       empty.appendChild(el('p', 'product-desc', 'Ürünler sayfasından paket ekleyerek sipariş oluşturabilirsiniz.'));
-      empty.appendChild(link(url('urunler/'), 'btn-primary', 'Ürünleri İncele'));
-      cont.appendChild(empty);
-      root.appendChild(cont);
-      return;
+      var eb = link(url('urunler/'), 'btn-primary', 'Ürünleri İncele');
+      eb.style.maxWidth = '280px';
+      empty.appendChild(eb);
+      cont.appendChild(empty); root.appendChild(cont); return;
     }
 
     var total = 0;
@@ -219,58 +369,40 @@
       var card = el('div', 'card');
       var row = el('div', 'cart-row');
       var img = el('img', 'cart-thumb');
-      img.src = url(line.product.image || STORE.banner);
-      img.alt = line.product.name;
+      img.src = url(line.product.image || STORE.banner); img.alt = line.product.name;
       row.appendChild(img);
 
       var info = el('div', 'cart-info');
       info.appendChild(el('strong', '', line.product.name));
       info.appendChild(el('div', 'product-desc', formatTL(line.product.price)));
       var qb = el('div', 'qty-box');
-      var minus = el('button', 'qty-btn', '−');
-      minus.onclick = function () { setQty(line.product.id, line.qty - 1); };
-      var plus = el('button', 'qty-btn', '+');
-      plus.onclick = function () { setQty(line.product.id, line.qty + 1); };
+      var minus = el('button', 'qty-btn', '−'); minus.onclick = function () { setQty(line.product.id, line.qty - 1); };
+      var plus = el('button', 'qty-btn', '+'); plus.onclick = function () { setQty(line.product.id, line.qty + 1); };
       qb.appendChild(minus); qb.appendChild(el('span', 'qty-val', line.qty)); qb.appendChild(plus);
-      info.appendChild(qb);
-      row.appendChild(info);
+      info.appendChild(qb); row.appendChild(info);
 
       var del = el('button', 'btn-danger', 'Sil');
       del.onclick = function () { setQty(line.product.id, 0); toast('Ürün sepetten çıkarıldı'); };
-      row.appendChild(del);
-      card.appendChild(row);
-      cont.appendChild(card);
+      row.appendChild(del); card.appendChild(row); cont.appendChild(card);
     });
 
     var sum = el('div', 'card');
-    sum.appendChild(el('h2', '', 'Toplam: ' + formatTL(total)));
+    var sh = el('h2', '', 'Toplam: ' + formatTL(total)); sh.style.margin = '0 0 14px';
+    sum.appendChild(sh);
     sum.appendChild(link(url('siparis/'), 'btn-primary', 'Sipariş Formuna Geç'));
     cont.appendChild(sum);
     root.appendChild(cont);
   }
 
-  function makeField(labelText, type, name, placeholder, required) {
-    var f = el('div', 'field');
-    f.appendChild(el('label', '', labelText + (required ? ' *' : '')));
-    var inp = type === 'textarea' ? el('textarea') : el('input');
-    if (type !== 'textarea') inp.type = type; else inp.rows = 3;
-    inp.name = name; inp.placeholder = placeholder || '';
-    if (required) inp.required = true;
-    f.appendChild(inp);
-    return { wrap: f, input: inp };
-  }
-
   function renderCheckout(root) {
-    root.appendChild(makeBanner('Sipariş Formu', 'Bu adımda online ödeme alınmaz; siparişiniz form üzerinden kaydedilir.'));
-    var cont = el('div', 'container');
+    root.appendChild(makeBanner('Sipariş Formu', 'Online ödeme alınmaz; siparişiniz form üzerinden oluşturulur ve tek tıkla uygulamaya aktarılır.'));
+    var cont = el('div', 'container stack');
     var lines = cartLines();
     if (lines.length === 0) {
       var e = el('div', 'card');
       e.appendChild(el('p', '', 'Sepetiniz boş. Lütfen önce ürün ekleyin.'));
       e.appendChild(link(url('urunler/'), 'btn-primary', 'Ürünleri İncele'));
-      cont.appendChild(e);
-      root.appendChild(cont);
-      return;
+      cont.appendChild(e); root.appendChild(cont); return;
     }
 
     var total = lines.reduce(function (s, l) { return s + l.subtotal; }, 0);
@@ -282,49 +414,49 @@
       summaryLines.push(txt);
       sum.appendChild(el('div', '', txt));
     });
-    var th = el('h2', '', 'Toplam: ' + formatTL(total));
-    th.style.margin = '12px 0 0';
-    sum.appendChild(th);
+    var th = el('h2', '', 'Toplam: ' + formatTL(total)); th.style.margin = '12px 0 0';
+    th.style.color = 'var(--blue-deep)'; sum.appendChild(th);
     cont.appendChild(sum);
 
     var formCard = el('form', 'card');
-    formCard.appendChild(el('div', 'info-note', 'Online ödeme alınmaz. Sipariş formunu tamamladığınızda sipariş numaranız oluşturulur ve tercih ettiğiniz yöntemle size dönüş yapılır.'));
+    formCard.appendChild(el('div', 'info-note', 'Online kart ödemesi alınmaz. Formu gönderdiğinizde siparişiniz WhatsApp ve tek tıkla uygulama aktarım bağlantısıyla hazırlanır.'));
+    var g1 = el('div', 'field-grid two');
     var fName = makeField('Ad Soyad', 'text', 'customerName', 'Adınız ve soyadınız', true);
     var fEmail = makeField('E-posta', 'email', 'email', 'ornek@eposta.com', true);
+    g1.appendChild(fName.wrap); g1.appendChild(fEmail.wrap); g1.style.marginBottom = '14px';
+
+    var g2 = el('div', 'field-grid two');
     var fPhone = makeField('Telefon', 'tel', 'phone', STORE.phone || '05XX XXX XX XX', true);
     var fCity = makeField('Şehir', 'text', 'city', 'Örn: Kayseri', true);
-    var fAddr = makeField('Adres', 'textarea', 'address', 'Açık adresiniz', true);
+    g2.appendChild(fPhone.wrap); g2.appendChild(fCity.wrap); g2.style.marginBottom = '14px';
 
+    var fAddr = makeField('Adres', 'textarea', 'address', 'Açık adresiniz', true);
+    var g3 = el('div', 'field-grid two');
     var fInvWrap = el('div', 'field');
     fInvWrap.appendChild(el('label', '', 'Fatura Tipi'));
     var fInv = el('select');
     ['Bireysel', 'Kurumsal'].forEach(function (v) { var o = el('option', '', v); o.value = v; fInv.appendChild(o); });
     fInvWrap.appendChild(fInv);
-
     var fTax = makeField('Vergi / TC', 'text', 'taxOrTc', 'İsteğe bağlı', false);
+    g3.appendChild(fInvWrap); g3.appendChild(fTax.wrap); g3.style.marginBottom = '14px';
 
     var fPayWrap = el('div', 'field');
-    fPayWrap.appendChild(el('label', '', 'Ödeme Yöntemi Tercihi (Online çekim yapılmaz)'));
+    fPayWrap.appendChild(el('label', '', 'Ödeme Yöntemi Tercihi'));
     var fPay = el('select');
     ['Havale / EFT', 'Kapıda Ödeme', 'Teklif / Görüşme Sonrası'].forEach(function (v) {
       var o = el('option', '', v); o.value = v; fPay.appendChild(o);
     });
     fPayWrap.appendChild(fPay);
-
     var fNote = makeField('Sipariş Notu', 'textarea', 'note', 'Eklemek istediğiniz notlar', false);
-    [fName.wrap, fEmail.wrap, fPhone.wrap, fCity.wrap, fAddr.wrap, fInvWrap, fTax.wrap, fPayWrap, fNote.wrap].forEach(function (w) {
-      formCard.appendChild(w);
-    });
-    if (STORE.bankInfo) formCard.appendChild(el('div', 'info-note pre-text', STORE.bankInfo));
 
-    var submitBtn = el('button', 'btn-primary', 'Siparişi Oluştur');
-    submitBtn.type = 'submit';
+    [g1, g2, fAddr.wrap, g3, fPayWrap, fNote.wrap].forEach(function (w) { formCard.appendChild(w); });
+    if (STORE.bankInfo) formCard.appendChild(el('div', 'info-note pre-text', STORE.bankInfo));
+    var submitBtn = el('button', 'btn-primary', 'Siparişi Oluştur'); submitBtn.type = 'submit';
     formCard.appendChild(submitBtn);
 
     formCard.onsubmit = function (ev) {
       ev.preventDefault();
-      submitBtn.disabled = true;
-      submitBtn.textContent = 'Sipariş kaydediliyor...';
+      submitBtn.disabled = true; submitBtn.textContent = 'Sipariş oluşturuluyor...';
       var order = {
         orderNumber: genOrderNo(),
         customerName: fName.input.value.trim(),
@@ -342,6 +474,11 @@
         createdAt: new Date().toLocaleString('tr-TR')
       };
       var orders = getOrders(); orders.unshift(order); saveOrders(orders); saveCart([]);
+      var deepLink = makeDeepLink('order', order);
+      var waText = 'Yeni Sipariş: ' + order.orderNumber + '\nAd Soyad: ' + order.customerName +
+        '\nTelefon: ' + order.phone + '\nE-posta: ' + order.email + '\nŞehir: ' + order.city +
+        '\nAdres: ' + order.address + '\nÖdeme: ' + order.paymentMethod +
+        '\nToplam: ' + formatTL(order.totalAmount) + '\n' + order.itemsSummary + '\n\n' + deepLink;
 
       function showDone(apiNote) {
         clear(cont);
@@ -352,47 +489,47 @@
         done.appendChild(el('p', '', 'Siparişiniz başarıyla kaydedildi. Online ödeme alınmadı.'));
         if (apiNote) done.appendChild(el('div', 'info-note', apiNote));
         done.appendChild(el('div', 'pre-text', 'Müşteri: ' + order.customerName + '\nE-posta: ' + order.email + '\nTelefon: ' + order.phone + '\nToplam: ' + formatTL(order.totalAmount) + '\n\n' + order.itemsSummary));
+
+        var btns = el('div', 'btn-stack');
         if (STORE.whatsappNumber) {
-          var waText = 'Yeni Sipariş: ' + order.orderNumber + '\nAd Soyad: ' + order.customerName + '\nTelefon: ' + order.phone + '\nToplam: ' + formatTL(order.totalAmount) + '\n' + order.itemsSummary;
-          var waLink = link('https://wa.me/' + STORE.whatsappNumber + '?text=' + encodeURIComponent(waText), 'btn-primary', 'WhatsApp ile Siparişi Gönder');
-          waLink.style.marginTop = '14px'; waLink.target = '_blank'; waLink.rel = 'noopener noreferrer';
-          done.appendChild(waLink);
+          var wa = link('https://wa.me/' + STORE.whatsappNumber + '?text=' + encodeURIComponent(waText), 'btn-wa', '💬 WhatsApp ile Siparişi Gönder');
+          wa.target = '_blank'; wa.rel = 'noopener noreferrer';
+          btns.appendChild(wa);
         }
-        var qBtn = link(url('siparis-sorgula/'), 'btn-outline', 'Siparişimi Sorgula');
-        qBtn.style.marginTop = '10px';
-        done.appendChild(qBtn);
+        btns.appendChild(link(deepLink, 'btn-primary', '📲 Tek Tıkla Uygulamaya Kaydet'));
+        var cp = el('button', 'btn-outline', '📋 Sipariş Kodunu Kopyala');
+        cp.type = 'button'; cp.onclick = function () { copyText(waText, 'Sipariş kodu kopyalandı'); };
+        btns.appendChild(cp);
+        if (STORE.email) {
+          btns.appendChild(link('mailto:' + STORE.email + '?subject=' + encodeURIComponent('Yeni Sipariş ' + order.orderNumber) + '&body=' + encodeURIComponent(waText), 'btn-outline', '✉️ E-posta ile Gönder'));
+        }
+        btns.appendChild(link(url('siparis-sorgula/'), 'btn-outline', '🔍 Siparişimi Sorgula'));
+        done.appendChild(btns);
         cont.appendChild(done);
         toast('Siparişiniz alındı: ' + order.orderNumber);
       }
 
       if (STORE.orderApiUrl && STORE.orderApiUrl.indexOf('https://') === 0) {
         fetch(STORE.orderApiUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
           body: JSON.stringify(order)
         }).then(function (r) {
-          showDone(r.ok ? 'Sipariş bilgileriniz bağlı API adresine de iletildi.' : 'Siparişiniz kaydedildi (API yanıt kodu: ' + r.status + ').');
-        }).catch(function () {
-          showDone('Siparişiniz yerel olarak kaydedildi. Sipariş numaranızı saklayın.');
-        });
-      } else {
-        showDone('');
-      }
+          showDone(r.ok ? 'Sipariş bilgileriniz bağlı API adresine de iletildi.' : 'Siparişiniz kaydedildi.');
+        }).catch(function () { showDone(''); });
+      } else showDone('');
     };
     cont.appendChild(formCard);
     root.appendChild(cont);
   }
 
   function renderQuery(root) {
-    root.appendChild(makeBanner('Sipariş Sorgula', ''));
-    var cont = el('div', 'container');
+    root.appendChild(makeBanner('Sipariş Sorgula', 'Sipariş numaranız ve e-posta adresinizle durumunuzu kontrol edin.'));
+    var cont = el('div', 'container stack');
     var card = el('form', 'card');
     var fNo = makeField('Sipariş No', 'text', 'orderNumber', 'ORAR-2026-1234', true);
     var fEm = makeField('E-posta', 'email', 'email', 'ornek@eposta.com', true);
     card.appendChild(fNo.wrap); card.appendChild(fEm.wrap);
-    var btn = el('button', 'btn-primary', 'Sorgula'); btn.type = 'submit';
-    card.appendChild(btn);
-
+    var btn = el('button', 'btn-primary', '🔍 Sorgula'); btn.type = 'submit'; card.appendChild(btn);
     var result = el('div');
     card.onsubmit = function (ev) {
       ev.preventDefault(); clear(result);
@@ -405,100 +542,116 @@
       if (!found) box.textContent = 'Bu cihazda eşleşen sipariş bulunamadı.';
       else {
         box.appendChild(el('span', 'status-ok', found.status));
-        var h = el('h3', '', found.orderNumber); h.style.margin = '10px 0';
-        box.appendChild(h);
+        var h = el('h3', '', found.orderNumber); h.style.margin = '10px 0'; box.appendChild(h);
         box.appendChild(el('div', 'pre-text', 'Tarih: ' + found.createdAt + '\nMüşteri: ' + found.customerName + '\nÖdeme Tercihi: ' + found.paymentMethod + '\nToplam: ' + formatTL(found.totalAmount) + '\n\n' + found.itemsSummary));
       }
       result.appendChild(box);
     };
-    cont.appendChild(card); cont.appendChild(result);
-    root.appendChild(cont);
+    cont.appendChild(card); cont.appendChild(result); root.appendChild(cont);
   }
 
   function renderContact(root) {
-    root.appendChild(makeBanner('İletişim', ''));
-    var cont = el('div', 'container');
-    var card = el('div', 'card');
-    card.appendChild(el('div', 'pre-text', 'Adres: ' + STORE.address + '\nTelefon: ' + STORE.phone + '\nE-posta: ' + STORE.email));
-    if (STORE.whatsappNumber) {
-      var wa = link('https://wa.me/' + STORE.whatsappNumber, 'btn-primary', 'WhatsApp ile Yaz');
-      wa.style.marginTop = '16px'; wa.target = '_blank'; wa.rel = 'noopener noreferrer';
-      card.appendChild(wa);
-    }
-    cont.appendChild(card);
+    root.appendChild(makeBanner('İletişim', 'Sorularınız, teklif talepleriniz ve destek için bize hemen yazın.'));
+    var cont = el('div', 'container stack');
+    var two = el('div', 'two-col');
+    two.appendChild(makeContactInfoCard());
+    two.appendChild(makeContactFormCard());
+    cont.appendChild(two);
+
+    var legal = el('div', 'card');
+    legal.appendChild(el('h3', '', 'Yasal Belgeler'));
+    [
+      ['KVKK Aydınlatma Metni', 'kvkk/'],
+      ['Gizlilik Politikası', 'gizlilik-politikasi/'],
+      ['Kullanım Şartları', 'kullanim-sartlari/'],
+    ].forEach(function (pair) {
+      var a = link(url(pair[1]), 'legal-row', pair[0]);
+      a.appendChild(el('span', '', '→'));
+      legal.appendChild(a);
+    });
+    cont.appendChild(legal);
     root.appendChild(cont);
   }
 
   function renderPage(root, title, subtitle, content) {
     root.appendChild(makeBanner(title, subtitle));
-    var cont = el('div', 'container');
-    var card = el('div', 'card');
-    card.appendChild(el('div', 'pre-text', content));
-    cont.appendChild(card);
+    var cont = el('div', 'container stack');
+    var blocks = String(content || '').split(/\n{2,}/).map(function (b) { return b.trim(); }).filter(Boolean);
+    if (blocks.length === 0) blocks = [String(content || '')];
+    blocks.forEach(function (blk) {
+      var card = el('div', 'card page-card-accent');
+      card.appendChild(el('div', 'pre-text', blk));
+      cont.appendChild(card);
+    });
+    var cta = el('div', 'card page-cta');
+    var tx = el('div');
+    tx.appendChild(el('h3', '', 'Yardıma mı ihtiyacınız var?'));
+    tx.appendChild(el('p', '', 'Aklınızdaki sorular için iletişim formundan veya WhatsApp hattımızdan bize yazabilirsiniz.'));
+    cta.appendChild(tx);
+    cta.appendChild(link(url('iletisim/'), 'btn-primary', 'İletişime Geç'));
+    cont.appendChild(cta);
     root.appendChild(cont);
   }
 
   function renderFooter() {
     var f = document.getElementById('footer'); clear(f);
-    var inner = el('div', 'footer-inner');
-    inner.appendChild(el('h2', '', STORE.brandName));
-    inner.appendChild(el('p', '', STORE.address));
+    var grid = el('div', 'footer-grid');
 
-    var links = el('div', 'footer-links');
-    [
-      ['Ana Sayfa', ''],
-      ['Ürünler', 'urunler/'],
-      ['Sipariş Sorgula', 'siparis-sorgula/'],
-      ['İletişim', 'iletisim/'],
-    ].forEach(function (pair) { links.appendChild(link(url(pair[1]), 'footer-link', pair[0])); });
-    (STORE.pages || []).forEach(function (pg) {
-      links.appendChild(link(url(pg.slug + '/'), 'footer-link', pg.title));
+    var col1 = el('div');
+    col1.appendChild(el('h2', '', STORE.brandName));
+    col1.appendChild(el('p', '', STORE.address));
+    if (STORE.phone) col1.appendChild(el('p', '', '📞 ' + STORE.phone));
+    if (STORE.email) col1.appendChild(el('p', '', '✉️ ' + STORE.email));
+    grid.appendChild(col1);
+
+    var col2 = el('div');
+    col2.appendChild(el('h4', '', 'Hızlı Bağlantılar'));
+    var l1 = el('div', 'footer-links');
+    [['Ana Sayfa', ''], ['Ürünler', 'urunler/'], ['Sipariş Sorgula', 'siparis-sorgula/'], ['İletişim', 'iletisim/']].forEach(function (pair) {
+      l1.appendChild(link(url(pair[1]), 'footer-link', pair[0]));
     });
-    [
-      ['KVKK', 'kvkk/'],
-      ['Gizlilik Politikası', 'gizlilik-politikasi/'],
-      ['Kullanım Şartları', 'kullanim-sartlari/'],
-    ].forEach(function (pair) { links.appendChild(link(url(pair[1]), 'footer-link', pair[0])); });
-    inner.appendChild(links);
-    inner.appendChild(el('div', '', STORE.copyrightText || ''));
+    (STORE.pages || []).forEach(function (pg) { l1.appendChild(link(url(pg.slug + '/'), 'footer-link', pg.title)); });
+    col2.appendChild(l1); grid.appendChild(col2);
 
-    // Orar TR logo & www.orar.tr footer branding
+    var col3 = el('div');
+    col3.appendChild(el('h4', '', 'Yasal Belgeler'));
+    var l2 = el('div', 'footer-links');
+    [['KVKK', 'kvkk/'], ['Gizlilik Politikası', 'gizlilik-politikasi/'], ['Kullanım Şartları', 'kullanim-sartlari/']].forEach(function (pair) {
+      l2.appendChild(link(url(pair[1]), 'footer-link', pair[0]));
+    });
+    col3.appendChild(l2); grid.appendChild(col3);
+
+    f.appendChild(grid);
+
+    var bot = el('div', 'footer-bottom');
+    bot.appendChild(el('div', '', STORE.copyrightText || ''));
     var badge = link('https://www.orar.tr', 'orar-brand-pill');
     badge.target = '_blank'; badge.rel = 'noopener noreferrer';
     var bi = el('img', 'orar-brand-logo');
-    bi.src = url(STORE.orarLogo || STORE.logo);
-    bi.alt = 'Orar TR';
+    bi.src = url(STORE.orarLogo || STORE.logo); bi.alt = 'Orar TR';
     badge.appendChild(bi);
     var bt = el('div', 'orar-brand-text');
     bt.appendChild(el('strong', '', 'Orar TR'));
     bt.appendChild(el('span', '', 'www.orar.tr'));
     badge.appendChild(bt);
-    inner.appendChild(badge);
-    f.appendChild(inner);
+    bot.appendChild(badge);
+    f.appendChild(bot);
   }
 
   function buildDrawer() {
     var nav = document.getElementById('drawerNav'); clear(nav);
-    [
-      ['Ana Sayfa', ''],
-      ['Tüm Ürünler', 'urunler/'],
-      ['Sepet', 'sepet/'],
-      ['Sipariş Sorgula', 'siparis-sorgula/'],
-      ['İletişim', 'iletisim/'],
-    ].forEach(function (pair) { nav.appendChild(link(url(pair[1]), 'drawer-link', pair[0])); });
-    (STORE.pages || []).forEach(function (pg) {
-      nav.appendChild(link(url(pg.slug + '/'), 'drawer-link', pg.title));
+    [['Ana Sayfa', ''], ['Tüm Ürünler', 'urunler/'], ['Sepet', 'sepet/'], ['Sipariş Sorgula', 'siparis-sorgula/'], ['İletişim', 'iletisim/']].forEach(function (pair) {
+      nav.appendChild(link(url(pair[1]), 'drawer-link', pair[0]));
     });
-    [
-      ['KVKK', 'kvkk/'],
-      ['Gizlilik Politikası', 'gizlilik-politikasi/'],
-      ['Kullanım Şartları', 'kullanim-sartlari/'],
-    ].forEach(function (pair) { nav.appendChild(link(url(pair[1]), 'drawer-link', pair[0])); });
+    (STORE.pages || []).forEach(function (pg) { nav.appendChild(link(url(pg.slug + '/'), 'drawer-link', pg.title)); });
+    [['KVKK', 'kvkk/'], ['Gizlilik Politikası', 'gizlilik-politikasi/'], ['Kullanım Şartları', 'kullanim-sartlari/']].forEach(function (pair) {
+      nav.appendChild(link(url(pair[1]), 'drawer-link', pair[0]));
+    });
   }
 
   function renderMain() {
     var root = document.getElementById('app'); clear(root);
-    document.querySelectorAll('.bottom-nav .nav-item').forEach(function (a) {
+    document.querySelectorAll('.bottom-nav .nav-item, .desktop-nav .desk-link').forEach(function (a) {
       a.classList.toggle('active', a.getAttribute('data-nav') === ROUTE);
     });
     if (ROUTE === 'home') renderHome(root);
